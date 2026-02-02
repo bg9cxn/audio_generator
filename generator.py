@@ -1,46 +1,43 @@
 
 import sounddevice as sd
 import numpy as np
+from numba import jit
 
 # --- 配置参数 ---
-SAMPLE_RATE = 44100  # 采样率
-BLOCK_SIZE = 4096    # 每次回调处理的样本数 (缓冲区大小)
+SAMPLE_RATE = 48000  # 采样率
+BLOCK_SIZE = 1024    # 每次回调处理的样本数 (缓冲区大小)
 AMPLITUDE = 0.5      # 振幅 (0.0 到 1.0，注意保护听力)
 
 # --- 全局状态变量 ---
 current_freq = 4000.0       # 初始频率
 current_phase = 0.0        # 初始相位 (关键：确保连续性)
 
+# 使用Numba加速正弦波生成函数
+@jit(nopython=True)
+def generate_sine_wave(frames, amplitude, phase, phase_increment):
+    wave = np.empty(frames, dtype=np.float32)
+    for i in range(frames):
+        wave[i] = amplitude * np.sin(phase)
+        phase += phase_increment
+        if phase >= 2 * np.pi:
+            phase -= 2 * np.pi
+    return wave, phase
+
 def audio_callback(outdata, frames, time_info, status):
-    """
-    这是声卡的回调函数。
-    当声卡需要播放数据时，会自动调用此函数。
-    """
     global current_phase, current_freq
 
     if status:
         print(status)
 
-    # 生成时间轴 t (0, 1/SR, 2/SR ... 对应当前块的frames长度)
-    t = np.arange(frames) / SAMPLE_RATE
+    # 计算相位增量
+    phase_increment = 2 * np.pi * current_freq / SAMPLE_RATE
     
-    # 计算当前块的角度增量
-    # 公式：相位 = 旧相位 + (2 * pi * f * t)
-    # 使用广播机制快速计算整块数据
-    angles = 2 * np.pi * current_freq * t + current_phase
+    # 使用加速函数生成波形
+    wave, current_phase = generate_sine_wave(frames, AMPLITUDE, current_phase, phase_increment)
     
-    # 生成正弦波数据
-    # 注意：sounddevice 需要 float32 格式
-    wave = AMPLITUDE * np.sin(angles)
-    
-    # 将数据转换为 float32 并填入输出缓冲区
-    # outdata 是一个二维数组 [frames, channels]，这里用 reshape 匹配
-    outdata[:] = wave.reshape(-1, 1).astype(np.float32)
-    
-    # --- 关键步骤：更新全局相位 ---
-    # 计算这块数据结束时的相位，留给下一块使用
-    # 取模 2*pi 防止数值过大溢出
-    current_phase = (angles[-1]) % (2 * np.pi)
+    # 将数据填入输出缓冲区
+    outdata[:] = wave.reshape(-1, 1)
+
 
 def listen_for_commands():
     """
